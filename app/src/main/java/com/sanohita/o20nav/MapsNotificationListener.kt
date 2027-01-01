@@ -12,6 +12,7 @@ class MapsNotificationListener : NotificationListenerService() {
     private var lastTurnKey = ""
     private var sentStage1 = false
     private var sentStage2 = false
+    private var sentArrival = false
 
     override fun onCreate() {
         super.onCreate()
@@ -27,6 +28,21 @@ class MapsNotificationListener : NotificationListenerService() {
         val fullText = "$title $text".trim()
         if (fullText.isEmpty()) return
 
+        val mac = getSharedPreferences("o20_prefs", Context.MODE_PRIVATE)
+            .getString("mac_address", "69:50:19:D7:CD:2A") ?: "69:50:19:D7:CD:2A"
+
+        // Deteksi "Sampai di Destinasi" (biasanya tanpa angka jarak)
+        if (isArrivalNotification(fullText)) {
+            if (!sentArrival) {
+                bleManager.sendAlertOnDemand(mac, 0x00, "SAMPAI! Tujuan")
+                sentArrival = true
+                lastTurnKey = ""
+                sentStage1 = false
+                sentStage2 = false
+            }
+            return
+        }
+
         val distanceMeters = parseDistanceMeters(title) ?: parseDistanceMeters(text) ?: return
         val arrow = parseArrowAscii(fullText)
         val street = cleanStreetName(text)
@@ -37,11 +53,10 @@ class MapsNotificationListener : NotificationListenerService() {
             lastTurnKey = turnKey
             sentStage1 = false
             sentStage2 = false
+            sentArrival = false
         }
 
         val alertPayload = "$arrow ${distanceMeters}m $street".take(22)
-        val mac = getSharedPreferences("o20_prefs", Context.MODE_PRIVATE)
-            .getString("mac_address", "69:50:19:D7:CD:2A") ?: "69:50:19:D7:CD:2A"
 
         // Stage 2: Call-Alert (layar nyala otomatis) <= 100m
         if (distanceMeters <= 100 && !sentStage2) {
@@ -54,6 +69,17 @@ class MapsNotificationListener : NotificationListenerService() {
             bleManager.sendAlertOnDemand(mac, 0x08, alertPayload)
             sentStage1 = true
         }
+    }
+
+    private fun isArrivalNotification(input: String): Boolean {
+        val low = input.lowercase()
+        return low.contains("anda telah tiba") ||
+            low.contains("sudah sampai") ||
+            low.contains("telah sampai") ||
+            low.contains("di tujuan") ||
+            low.contains("tujuan anda") ||
+            low.contains("arrived") ||
+            low.contains("reached your destination")
     }
 
     private fun parseDistanceMeters(input: String): Int? {
