@@ -34,7 +34,7 @@ class MapsNotificationListener : NotificationListenerService() {
         // Deteksi "Sampai di Destinasi"
         if (isArrivalNotification(fullText)) {
             if (!sentArrival) {
-                bleManager.sendAlertOnDemand(mac, 0x00, "SAMPAI! Tujuan")
+                bleManager.sendAlertOnDemand(mac, 0x00, "SAMPAI! Tujuan", autoDismissMs = 10000L)
                 sentArrival = true
                 lastTurnKey = ""
                 sentStage1 = false
@@ -48,8 +48,12 @@ class MapsNotificationListener : NotificationListenerService() {
         val street = cleanStreetName(text)
         val turnKey = "$direction|$street"
 
-        // Reset flag jika pindah ke belokan baru
+        // Kalau instruksi berubah (berarti belokan sebelumnya sudah dilewati)
         if (turnKey != lastTurnKey) {
+            if (sentStage2 && distanceMeters > 100) {
+                // Sudah selesai belok dan instruksi berikutnya masih jauh -> tutup layar lama
+                bleManager.dismissAndDisconnect()
+            }
             lastTurnKey = turnKey
             sentStage1 = false
             sentStage2 = false
@@ -57,17 +61,28 @@ class MapsNotificationListener : NotificationListenerService() {
         }
 
         val alertPayload = formatPayload(direction, distanceMeters, street)
+        // Lurus = dismiss 5 detik; Belok = tahan terus (0L) sampai instruksi berikutnya
+        val dismissDelay = if (direction == "STRAIGHT") 5000L else 0L
 
         // Stage 2: Call-Alert (layar nyala otomatis) <= 100m
         if (distanceMeters <= 100 && !sentStage2) {
-            bleManager.sendAlertOnDemand(mac, 0x00, alertPayload)
+            bleManager.sendAlertOnDemand(mac, 0x00, alertPayload, autoDismissMs = dismissDelay)
             sentStage2 = true
             sentStage1 = true
         }
         // Stage 1: Messages Alert (peringatan awal) <= 300m
         else if (distanceMeters <= 300 && !sentStage1) {
-            bleManager.sendAlertOnDemand(mac, 0x08, alertPayload)
+            bleManager.sendAlertOnDemand(mac, 0x08, alertPayload, autoDismissMs = 1500L)
             sentStage1 = true
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (sbn.packageName == "com.google.android.apps.maps" && sentStage2) {
+            bleManager.dismissAndDisconnect()
+            lastTurnKey = ""
+            sentStage1 = false
+            sentStage2 = false
         }
     }
 
