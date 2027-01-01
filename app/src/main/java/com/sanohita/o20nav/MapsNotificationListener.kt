@@ -16,9 +16,6 @@ class MapsNotificationListener : NotificationListenerService() {
     override fun onCreate() {
         super.onCreate()
         bleManager = MoyoungBleManager(this)
-        val mac = getSharedPreferences("o20_prefs", Context.MODE_PRIVATE)
-            .getString("mac_address", "69:50:19:D7:CD:2A") ?: "69:50:19:D7:CD:2A"
-        bleManager.connect(mac)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -43,16 +40,18 @@ class MapsNotificationListener : NotificationListenerService() {
         }
 
         val alertPayload = "$arrow ${distanceMeters}m $street".take(22)
+        val mac = getSharedPreferences("o20_prefs", Context.MODE_PRIVATE)
+            .getString("mac_address", "69:50:19:D7:CD:2A") ?: "69:50:19:D7:CD:2A"
 
         // Stage 2: Call-Alert (layar nyala otomatis) <= 100m
         if (distanceMeters <= 100 && !sentStage2) {
-            bleManager.sendTextAlert(0x00, alertPayload)
+            bleManager.sendAlertOnDemand(mac, 0x00, alertPayload)
             sentStage2 = true
             sentStage1 = true
         }
         // Stage 1: Messages Alert (peringatan awal) <= 300m
         else if (distanceMeters <= 300 && !sentStage1) {
-            bleManager.sendTextAlert(0x08, alertPayload)
+            bleManager.sendAlertOnDemand(mac, 0x08, alertPayload)
             sentStage1 = true
         }
     }
