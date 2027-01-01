@@ -65,7 +65,7 @@ class MainActivity : AppCompatActivity() {
         val btnTestCall = Button(this).apply {
             text = "3. Tes Call-Alert (<<< 100m Jl.Mawar)"
             setOnClickListener {
-                val ok = bleManager.sendTextAlert(0x00, "<<< 100m Jl.Mawar")
+                val ok = bleManager.sendAlertOnDemand(mac, 0x00, "<<< 100m Jl.Mawar")
                 if (!ok) {
                     Toast.makeText(this@MainActivity, "Tunggu sampai status SIAP!", Toast.LENGTH_SHORT).show()
                 }
