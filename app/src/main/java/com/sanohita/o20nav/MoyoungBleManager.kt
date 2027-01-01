@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.util.UUID
 
@@ -21,13 +23,44 @@ class MoyoungBleManager(
 
     private var bluetoothGatt: BluetoothGatt? = null
     private var txChar: BluetoothGattCharacteristic? = null
+    private var lastMac: String? = null
+    private var pendingAlert: Pair<Byte, String>? = null
+    private var autoDisconnect = false
+    private val handler = Handler(Looper.getMainLooper())
+
     var isConnected: Boolean = false
         private set
 
     fun connect(macAddress: String) {
+        lastMac = macAddress.uppercase()
+        autoDisconnect = false
+        doConnect()
+    }
+
+    /**
+     * Mode hemat daya:
+     * Kalau belum terhubung, simpan alert -> connect BLE -> kirim saat 0xFEE2 siap -> auto disconnect.
+     */
+    fun sendAlertOnDemand(macAddress: String, appId: Byte, text: String) {
+        lastMac = macAddress.uppercase()
+        autoDisconnect = true
+        val char = txChar
+        val gatt = bluetoothGatt
+
+        if (gatt != null && char != null && isConnected) {
+            sendTextAlert(appId, text)
+            scheduleDisconnect()
+        } else {
+            pendingAlert = Pair(appId, text)
+            doConnect()
+        }
+    }
+
+    private fun doConnect() {
+        val mac = lastMac ?: return
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
-        val device = adapter.getRemoteDevice(macAddress.uppercase())
-        onStatusChange?.invoke("Menghubungkan ke $macAddress (BLE)...")
+        val device = adapter.getRemoteDevice(mac)
+        onStatusChange?.invoke("Menghubungkan ke $mac...")
 
         bluetoothGatt?.close()
         bluetoothGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -37,54 +70,57 @@ class MoyoungBleManager(
         }
     }
 
+    private fun scheduleDisconnect() {
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({
+            if (autoDisconnect) disconnect()
+        }, 1500)
+    }
+
     fun disconnect() {
+        handler.removeCallbacksAndMessages(null)
         bluetoothGatt?.disconnect()
         bluetoothGatt?.close()
         bluetoothGatt = null
         txChar = null
         isConnected = false
-        onStatusChange?.invoke("Terputus")
+        onStatusChange?.invoke("Standby (Hemat Daya)")
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 isConnected = true
-                onStatusChange?.invoke("Terhubung! Mencari service 0xFEEA...")
                 gatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 isConnected = false
                 txChar = null
-                onStatusChange?.invoke("Terputus (status=$status)")
+                onStatusChange?.invoke("Standby (status=$status)")
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            val service = gatt.getService(SERVICE_FEEA)
-            if (service == null) {
-                onStatusChange?.invoke("Gagal: service 0xFEEA tidak ditemukan!")
-                return
-            }
+            val service = gatt.getService(SERVICE_FEEA) ?: return
             txChar = service.getCharacteristic(CHAR_TX_FEE2)
             val rxChar = service.getCharacteristic(CHAR_RX_FEE3)
             if (rxChar != null) {
                 gatt.setCharacteristicNotification(rxChar, true)
             }
+
             if (txChar != null) {
-                onStatusChange?.invoke("SIAP! 0xFEE2 ditemukan. Silakan tekan Tes.")
-            } else {
-                onStatusChange?.invoke("Gagal: 0xFEE2 tidak ada!")
+                onStatusChange?.invoke("SIAP! 0xFEE2 ditemukan.")
+                pendingAlert?.let { (appId, text) ->
+                    pendingAlert = null
+                    sendTextAlert(appId, text)
+                    if (autoDisconnect) scheduleDisconnect()
+                }
             }
         }
     }
 
     fun sendTextAlert(appId: Byte, text: String): Boolean {
-        val gatt = bluetoothGatt
-        val char = txChar
-        if (gatt == null || char == null) {
-            onStatusChange?.invoke("Belum siap! Pastikan sudah terhubung ke 0xFEE2.")
-            return false
-        }
+        val gatt = bluetoothGatt ?: return false
+        val char = txChar ?: return false
 
         val cleanText = text.replace("\n", " ").trim()
         val textBytes = cleanText.toByteArray(Charsets.UTF_8)
