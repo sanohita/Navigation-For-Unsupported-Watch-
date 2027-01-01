@@ -66,7 +66,6 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 val mac = etMac.text.toString().trim().uppercase()
                 prefs.edit().putString("mac_address", mac).apply()
-                // Pakai sendAlertOnDemand supaya otomatis dismiss (41 FF) setelah 5 detik
                 bleManager.sendAlertOnDemand(mac, 0x00, "<<< 100m Jl.Mawar", autoDismissMs = 5000L)
             }
         }
