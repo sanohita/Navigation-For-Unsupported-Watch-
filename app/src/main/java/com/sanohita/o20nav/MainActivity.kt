@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -19,7 +20,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        bleManager = MoyoungBleManager(this)
+
+        val statusText = TextView(this).apply {
+            text = "Status: Belum terhubung"
+            textSize = 15f
+            setPadding(0, 24, 0, 24)
+        }
+
+        bleManager = MoyoungBleManager(this) { status ->
+            runOnUiThread {
+                statusText.text = "Status: $status"
+            }
+        }
 
         val prefs = getSharedPreferences("o20_prefs", Context.MODE_PRIVATE)
         val macInput = EditText(this).apply {
@@ -47,14 +59,16 @@ class MainActivity : AppCompatActivity() {
                 val mac = macInput.text.toString().trim()
                 prefs.edit().putString("mac_address", mac).apply()
                 bleManager.connect(mac)
-                Toast.makeText(this@MainActivity, "Menghubungkan ke $mac...", Toast.LENGTH_SHORT).show()
             }
         }
 
         val btnTestCall = Button(this).apply {
             text = "3. Tes Call-Alert (<<< 100m Jl.Mawar)"
             setOnClickListener {
-                bleManager.sendTextAlert(0x00, "<<< 100m Jl.Mawar")
+                val ok = bleManager.sendTextAlert(0x00, "<<< 100m Jl.Mawar")
+                if (!ok) {
+                    Toast.makeText(this@MainActivity, "Tunggu sampai status SIAP!", Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
@@ -62,6 +76,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 80, 48, 48)
             addView(macInput)
+            addView(statusText)
             addView(btnPerms)
             addView(btnSave)
             addView(btnTestCall)
