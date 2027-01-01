@@ -26,6 +26,7 @@ class MoyoungBleManager(
     private var lastMac: String? = null
     private var pendingAlert: Pair<Byte, String>? = null
     private var autoDisconnect = false
+    private var isCallAlertActive = false
     private val handler = Handler(Looper.getMainLooper())
 
     var isConnected: Boolean = false
@@ -38,21 +39,38 @@ class MoyoungBleManager(
     }
 
     /**
-     * Mode hemat daya:
-     * Kalau belum terhubung, simpan alert -> connect BLE -> kirim saat 0xFEE2 siap -> auto disconnect.
+     * Mode hemat daya + Anti-Tabrakan:
+     * Jika Call-Alert lama masih tampil di jam, kirim 41 FF dulu -> jeda 300ms -> baru kirim alert baru.
      */
     fun sendAlertOnDemand(macAddress: String, appId: Byte, text: String) {
         lastMac = macAddress.uppercase()
         autoDisconnect = true
+        handler.removeCallbacksAndMessages(null) // Batalkan timer disconnect lama
+
         val char = txChar
         val gatt = bluetoothGatt
 
         if (gatt != null && char != null && isConnected) {
-            sendTextAlert(appId, text)
-            scheduleDisconnect()
+            dispatchWithDismissIfNeeded(appId, text)
         } else {
             pendingAlert = Pair(appId, text)
             doConnect()
+        }
+    }
+
+    private fun dispatchWithDismissIfNeeded(appId: Byte, text: String) {
+        if (isCallAlertActive && appId == 0x00.toByte()) {
+            // Bersihkan Call-Alert sebelumnya agar belokan baru tidak ditolak jam
+            dismissCallAlert()
+            handler.postDelayed({
+                sendTextAlert(appId, text)
+                isCallAlertActive = true
+                schedulePostSend(isCallAlert = true)
+            }, 300)
+        } else {
+            sendTextAlert(appId, text)
+            isCallAlertActive = (appId == 0x00.toByte())
+            schedulePostSend(isCallAlert = isCallAlertActive)
         }
     }
 
@@ -70,11 +88,37 @@ class MoyoungBleManager(
         }
     }
 
-    private fun scheduleDisconnect() {
+    private fun schedulePostSend(isCallAlert: Boolean) {
         handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({
-            if (autoDisconnect) disconnect()
-        }, 1500)
+        if (isCallAlert) {
+            // Tahan layar selama 5 detik, lalu dismiss bersih (41 FF) dan disconnect
+            handler.postDelayed({
+                dismissCallAlert()
+                isCallAlertActive = false
+                if (autoDisconnect) {
+                    handler.postDelayed({ disconnect() }, 800)
+                }
+            }, 5000)
+        } else if (autoDisconnect) {
+            handler.postDelayed({ disconnect() }, 1500)
+        }
+    }
+
+    fun dismissCallAlert(): Boolean {
+        val gatt = bluetoothGatt ?: return false
+        val char = txChar ?: return false
+
+        // Paket hasil reverse-engineering: FE EA 20 06 41 FF
+        val packet = byteArrayOf(
+            0xFE.toByte(),
+            0xEA.toByte(),
+            0x20.toByte(),
+            0x06.toByte(),
+            0x41.toByte(),
+            0xFF.toByte()
+        )
+        isCallAlertActive = false
+        return writePacket(gatt, char, packet, "DISMISS")
     }
 
     fun disconnect() {
@@ -84,6 +128,7 @@ class MoyoungBleManager(
         bluetoothGatt = null
         txChar = null
         isConnected = false
+        isCallAlertActive = false
         onStatusChange?.invoke("Standby (Hemat Daya)")
     }
 
@@ -95,6 +140,7 @@ class MoyoungBleManager(
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 isConnected = false
                 txChar = null
+                isCallAlertActive = false
                 onStatusChange?.invoke("Standby (status=$status)")
             }
         }
@@ -111,8 +157,7 @@ class MoyoungBleManager(
                 onStatusChange?.invoke("SIAP! 0xFEE2 ditemukan.")
                 pendingAlert?.let { (appId, text) ->
                     pendingAlert = null
-                    sendTextAlert(appId, text)
-                    if (autoDisconnect) scheduleDisconnect()
+                    dispatchWithDismissIfNeeded(appId, text)
                 }
             }
         }
@@ -134,6 +179,17 @@ class MoyoungBleManager(
         packet[5] = appId
         System.arraycopy(textBytes, 0, packet, 6, textBytes.size)
 
+        val ok = writePacket(gatt, char, packet, "appId=$appId text='$cleanText'")
+        onStatusChange?.invoke(if (ok) "Terkirim: $cleanText" else "Gagal kirim paket!")
+        return ok
+    }
+
+    private fun writePacket(
+        gatt: BluetoothGatt,
+        char: BluetoothGattCharacteristic,
+        packet: ByteArray,
+        label: String
+    ): Boolean {
         char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             gatt.writeCharacteristic(char, packet, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) == BluetoothStatusCodes.SUCCESS
@@ -143,8 +199,7 @@ class MoyoungBleManager(
             @Suppress("DEPRECATION")
             gatt.writeCharacteristic(char)
         }
-        Log.d("O20Nav", "TX appId=$appId text='$cleanText' ok=$ok")
-        onStatusChange?.invoke(if (ok) "Terkirim: $cleanText" else "Gagal kirim paket!")
+        Log.d("O20Nav", "TX $label ok=$ok")
         return ok
     }
 }
