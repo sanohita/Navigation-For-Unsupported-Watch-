@@ -24,7 +24,7 @@ class MoyoungBleManager(
     private var bluetoothGatt: BluetoothGatt? = null
     private var txChar: BluetoothGattCharacteristic? = null
     private var lastMac: String? = null
-    private var pendingAlert: Pair<Byte, String>? = null
+    private var pendingAlert: Triple<Byte, String, Long>? = null
     private var autoDisconnect = false
     private var isCallAlertActive = false
     private val handler = Handler(Looper.getMainLooper())
@@ -39,38 +39,53 @@ class MoyoungBleManager(
     }
 
     /**
-     * Mode hemat daya + Anti-Tabrakan:
-     * Jika Call-Alert lama masih tampil di jam, kirim 41 FF dulu -> jeda 300ms -> baru kirim alert baru.
+     * Mode hemat daya + Auto-Dismiss dinamis:
+     * - autoDismissMs > 0 : kirim 41 FF otomatis setelah durasi tersebut (misal 5000ms untuk lurus)
+     * - autoDismissMs == 0L : tahan layar tetap nyala sampai diganti belokan baru / dismiss manual
      */
-    fun sendAlertOnDemand(macAddress: String, appId: Byte, text: String) {
+    fun sendAlertOnDemand(
+        macAddress: String,
+        appId: Byte,
+        text: String,
+        autoDismissMs: Long = 5000L
+    ) {
         lastMac = macAddress.uppercase()
         autoDisconnect = true
-        handler.removeCallbacksAndMessages(null) // Batalkan timer disconnect lama
+        handler.removeCallbacksAndMessages(null)
 
         val char = txChar
         val gatt = bluetoothGatt
 
         if (gatt != null && char != null && isConnected) {
-            dispatchWithDismissIfNeeded(appId, text)
+            dispatchWithDismissIfNeeded(appId, text, autoDismissMs)
         } else {
-            pendingAlert = Pair(appId, text)
+            pendingAlert = Triple(appId, text, autoDismissMs)
             doConnect()
         }
     }
 
-    private fun dispatchWithDismissIfNeeded(appId: Byte, text: String) {
+    fun dismissAndDisconnect() {
+        handler.removeCallbacksAndMessages(null)
+        if (isConnected && txChar != null && isCallAlertActive) {
+            dismissCallAlert()
+            handler.postDelayed({ disconnect() }, 600)
+        } else {
+            disconnect()
+        }
+    }
+
+    private fun dispatchWithDismissIfNeeded(appId: Byte, text: String, autoDismissMs: Long) {
         if (isCallAlertActive && appId == 0x00.toByte()) {
-            // Bersihkan Call-Alert sebelumnya agar belokan baru tidak ditolak jam
             dismissCallAlert()
             handler.postDelayed({
                 sendTextAlert(appId, text)
                 isCallAlertActive = true
-                schedulePostSend(isCallAlert = true)
+                schedulePostSend(isCallAlert = true, autoDismissMs = autoDismissMs)
             }, 300)
         } else {
             sendTextAlert(appId, text)
             isCallAlertActive = (appId == 0x00.toByte())
-            schedulePostSend(isCallAlert = isCallAlertActive)
+            schedulePostSend(isCallAlert = isCallAlertActive, autoDismissMs = autoDismissMs)
         }
     }
 
@@ -88,17 +103,19 @@ class MoyoungBleManager(
         }
     }
 
-    private fun schedulePostSend(isCallAlert: Boolean) {
+    private fun schedulePostSend(isCallAlert: Boolean, autoDismissMs: Long) {
         handler.removeCallbacksAndMessages(null)
         if (isCallAlert) {
-            // Tahan layar selama 5 detik, lalu dismiss bersih (41 FF) dan disconnect
-            handler.postDelayed({
-                dismissCallAlert()
-                isCallAlertActive = false
-                if (autoDisconnect) {
-                    handler.postDelayed({ disconnect() }, 800)
-                }
-            }, 5000)
+            if (autoDismissMs > 0L) {
+                handler.postDelayed({
+                    dismissCallAlert()
+                    isCallAlertActive = false
+                    if (autoDisconnect) {
+                        handler.postDelayed({ disconnect() }, 800)
+                    }
+                }, autoDismissMs)
+            }
+            // Jika autoDismissMs == 0L, biarkan layar tetap nyala sampai belokan selesai
         } else if (autoDisconnect) {
             handler.postDelayed({ disconnect() }, 1500)
         }
@@ -108,7 +125,6 @@ class MoyoungBleManager(
         val gatt = bluetoothGatt ?: return false
         val char = txChar ?: return false
 
-        // Paket hasil reverse-engineering: FE EA 20 06 41 FF
         val packet = byteArrayOf(
             0xFE.toByte(),
             0xEA.toByte(),
@@ -155,9 +171,9 @@ class MoyoungBleManager(
 
             if (txChar != null) {
                 onStatusChange?.invoke("SIAP! 0xFEE2 ditemukan.")
-                pendingAlert?.let { (appId, text) ->
+                pendingAlert?.let { (appId, text, dismissMs) ->
                     pendingAlert = null
-                    dispatchWithDismissIfNeeded(appId, text)
+                    dispatchWithDismissIfNeeded(appId, text, dismissMs)
                 }
             }
         }
